@@ -549,6 +549,91 @@ class TestDataManagerFolders(unittest.TestCase):
         self.assertIn("新书名", [b["title"] for b in books])
 
 
+class TestSecurityBackupStats(unittest.TestCase):
+    """密码锁、备份恢复、阅读统计测试（v1.3）。"""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.dm = DataManager(data_dir=self.tmpdir)
+        self.dm.add_book("book1", "/path/b1.txt", "书1")
+        self.dm.add_book("book2", "/path/b2.txt", "书2")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_password_set_and_verify(self):
+        self.assertFalse(self.dm.has_password())
+        self.dm.set_password("mypassword")
+        self.assertTrue(self.dm.has_password())
+        self.assertTrue(self.dm.verify_password("mypassword"))
+        self.assertFalse(self.dm.verify_password("wrongpassword"))
+        self.assertFalse(self.dm.verify_password(""))
+
+    def test_password_hash_is_sha256(self):
+        self.dm.set_password("test123")
+        stored = self.dm.get_setting("password_hash", "")
+        self.assertEqual(len(stored), 64)  # SHA-256 hex length
+        import hashlib
+        self.assertEqual(stored, hashlib.sha256("test123".encode()).hexdigest())
+
+    def test_no_password_always_passes(self):
+        self.assertTrue(self.dm.verify_password("anything"))
+        self.assertTrue(self.dm.verify_password(""))
+
+    def test_backup_creates_zip(self):
+        backup_path = os.path.join(self.tmpdir, "backup.zip")
+        result = self.dm.backup(backup_path)
+        self.assertEqual(result, backup_path)
+        self.assertTrue(os.path.exists(backup_path))
+        self.assertTrue(zipfile.is_zipfile(backup_path))
+        with zipfile.ZipFile(backup_path, "r") as zf:
+            names = zf.namelist()
+            self.assertTrue(any("user_data.json" in n for n in names))
+
+    def test_backup_and_restore_roundtrip(self):
+        self.dm.add_bookmark("book1", 100, note="test")
+        self.dm.add_note("book1", "note content")
+        self.dm.set_password("secret")
+        backup_path = os.path.join(self.tmpdir, "backup2.zip")
+        self.dm.backup(backup_path)
+        # 修改数据
+        self.dm.remove_book("book2")
+        self.dm.set_setting("password_hash", "")
+        self.assertEqual(len(self.dm.get_books()), 1)
+        self.assertFalse(self.dm.has_password())
+        # 恢复
+        self.assertTrue(self.dm.restore(backup_path))
+        self.assertEqual(len(self.dm.get_books()), 2)
+        self.assertTrue(self.dm.has_password())
+        self.assertEqual(len(self.dm.get_bookmarks("book1")), 1)
+
+    def test_restore_nonexistent(self):
+        self.assertFalse(self.dm.restore("/nonexistent/backup.zip"))
+
+    def test_reading_time_per_book(self):
+        self.dm.add_reading_time("book1", 60)
+        self.dm.add_reading_time("book1", 120)
+        self.dm.add_reading_time("book2", 30)
+        self.assertEqual(self.dm.get_reading_time("book1"), 180)
+        self.assertEqual(self.dm.get_reading_time("book2"), 30)
+        self.assertEqual(self.dm.get_reading_time(), 210)
+
+    def test_reading_time_daily_stats(self):
+        self.dm.add_reading_time("book1", 60)
+        stats = self.dm._data.get("stats", {})
+        self.assertGreater(stats.get("total_reading_seconds", 0), 0)
+        daily = stats.get("daily", {})
+        self.assertEqual(len(daily), 1)
+        self.assertEqual(list(daily.values())[0], 60)
+
+    def test_reading_time_persistence(self):
+        self.dm.add_reading_time("book1", 300)
+        self.dm.save()
+        dm2 = DataManager(data_dir=self.tmpdir)
+        self.assertEqual(dm2.get_reading_time("book1"), 300)
+        self.assertEqual(dm2.get_reading_time(), 300)
+
+
 class TestZipMarkdownHtml(unittest.TestCase):
     """ZIP/Markdown/HTML 格式测试。"""
 

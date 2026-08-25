@@ -16,7 +16,7 @@ from core import load_book, utils
 from core.data_manager import DataManager
 
 APP_NAME = "小说阅读器"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 
 # 主题配色
 THEMES = {
@@ -49,6 +49,27 @@ class NovelReaderApp:
         self._build_ui()
         self._apply_theme()
         self.refresh_bookshelf()
+        # 启动密码验证
+        if not self._show_login():
+            self.root.quit()
+        # 阅读时长追踪
+        self._reading_start_time = None
+        self._schedule_reading_timer()
+
+    def _schedule_reading_timer(self):
+        """每 30 秒记录一次阅读时长。"""
+        import time
+        if self.view_mode == "reader" and self.current_book_id:
+            if self._reading_start_time is None:
+                self._reading_start_time = time.time()
+            else:
+                elapsed = int(time.time() - self._reading_start_time)
+                if elapsed >= 30:
+                    self.dm.add_reading_time(self.current_book_id, elapsed)
+                    self._reading_start_time = time.time()
+        else:
+            self._reading_start_time = None
+        self.root.after(30000, self._schedule_reading_timer)
 
     # ---- UI 构建 ----
     def _build_menu(self):
@@ -70,9 +91,21 @@ class NovelReaderApp:
             theme_menu.add_command(label=name, command=lambda n=name: self._set_theme(n))
         view_menu.add_cascade(label="主题", menu=theme_menu)
         view_menu.add_separator()
+        view_menu.add_command(label="全屏", command=self.toggle_fullscreen, accelerator="F11")
+        view_menu.add_separator()
         view_menu.add_command(label="简→繁", command=lambda: self._convert_text("s2t"))
         view_menu.add_command(label="繁→简", command=lambda: self._convert_text("t2s"))
         menubar.add_cascade(label="视图", menu=view_menu)
+        # 设置
+        set_menu = tk.Menu(menubar, tearoff=0)
+        set_menu.add_command(label="设置密码锁", command=self.set_password)
+        set_menu.add_command(label="清除密码锁", command=self.clear_password)
+        set_menu.add_separator()
+        set_menu.add_command(label="备份数据", command=self.backup_data)
+        set_menu.add_command(label="恢复数据", command=self.restore_data)
+        set_menu.add_separator()
+        set_menu.add_command(label="阅读统计", command=self.show_stats)
+        menubar.add_cascade(label="设置", menu=set_menu)
         # 工具
         tool_menu = tk.Menu(menubar, tearoff=0)
         tool_menu.add_command(label="添加书签", command=self.add_bookmark, accelerator="Ctrl+B")
@@ -113,6 +146,7 @@ class NovelReaderApp:
         self.root.bind("<Prior>", lambda e: self._prev_page())
         self.root.bind("<Next>", lambda e: self._next_page())
         self.root.bind("<Escape>", lambda e: self._back_to_bookshelf())
+        self.root.bind("<F11>", lambda e: self.toggle_fullscreen())
 
     def _build_ui(self):
         self.main_frame = tk.Frame(self.root)
@@ -450,10 +484,42 @@ class NovelReaderApp:
         if not self.current_book:
             messagebox.showinfo("搜索", "请先打开一本书")
             return
-        query = simpledialog.askstring("全文搜索", "输入搜索关键词:")
-        if not query:
+        # 搜索对话框（支持正则）
+        dlg = tk.Toplevel(self.root)
+        dlg.title("全文搜索")
+        dlg.geometry("450x130")
+        dlg.transient(self.root)
+        dlg.grab_set()
+        tk.Label(dlg, text="关键词:").pack(anchor="w", padx=10, pady=(10, 2))
+        entry = tk.Entry(dlg, font=("Arial", 12))
+        entry.pack(fill=tk.X, padx=10)
+        entry.focus_set()
+        regex_var = tk.BooleanVar(value=False)
+        case_var = tk.BooleanVar(value=False)
+        opts = tk.Frame(dlg)
+        opts.pack(fill=tk.X, padx=10, pady=5)
+        tk.Checkbutton(opts, text="正则表达式", variable=regex_var).pack(side=tk.LEFT)
+        tk.Checkbutton(opts, text="区分大小写", variable=case_var).pack(side=tk.LEFT, padx=10)
+        result = {"query": None, "regex": False, "case": False}
+
+        def do_search():
+            q = entry.get()
+            if q:
+                result["query"] = q
+                result["regex"] = regex_var.get()
+                result["case"] = case_var.get()
+            dlg.destroy()
+
+        tk.Button(dlg, text="搜索", command=do_search, width=10).pack(pady=5)
+        entry.bind("<Return>", lambda e: do_search())
+        self.root.wait_window(dlg)
+
+        if not result["query"]:
             return
-        results = DataManager.search_text(self.current_book["content"], query)
+        results = DataManager.search_text(
+            self.current_book["content"], result["query"],
+            regex=result["regex"], case_sensitive=result["case"]
+        )
         if not results:
             messagebox.showinfo("搜索结果", "未找到匹配内容")
             return
@@ -713,6 +779,120 @@ class NovelReaderApp:
             bid = self._book_id(book)
             self.dm.set_folder(bid, folder)
             self.refresh_bookshelf()
+
+    # ---- 全屏 ----
+    def toggle_fullscreen(self):
+        is_full = self.root.attributes("-fullscreen")
+        self.root.attributes("-fullscreen", not is_full)
+
+    # ---- 密码锁 ----
+    def set_password(self):
+        pwd = simpledialog.askstring("设置密码锁", "请输入密码:", show="*")
+        if pwd:
+            confirm = simpledialog.askstring("确认密码", "请再次输入密码:", show="*")
+            if pwd == confirm:
+                self.dm.set_password(pwd)
+                messagebox.showinfo("密码锁", "密码锁已设置")
+            else:
+                messagebox.showerror("错误", "两次密码不一致")
+
+    def clear_password(self):
+        if not self.dm.has_password():
+            messagebox.showinfo("密码锁", "未设置密码锁")
+            return
+        pwd = simpledialog.askstring("清除密码锁", "请输入当前密码:", show="*")
+        if pwd and self.dm.verify_password(pwd):
+            self.dm.set_setting("password_hash", "")
+            messagebox.showinfo("密码锁", "密码锁已清除")
+        else:
+            messagebox.showerror("错误", "密码错误")
+
+    def _show_login(self):
+        """启动时密码验证。"""
+        if not self.dm.has_password():
+            return True
+        win = tk.Toplevel(self.root)
+        win.title("应用密码锁")
+        win.geometry("320x160")
+        win.resizable(False, False)
+        win.transient(self.root)
+        win.grab_set()
+        tk.Label(win, text="请输入应用密码", font=("Arial", 12)).pack(pady=10)
+        entry = tk.Entry(win, show="*", font=("Arial", 14), justify="center")
+        entry.pack(pady=5, padx=20, fill=tk.X)
+        entry.focus_set()
+        result = {"ok": False}
+
+        def verify():
+            if self.dm.verify_password(entry.get()):
+                result["ok"] = True
+                win.destroy()
+            else:
+                messagebox.showerror("错误", "密码错误", parent=win)
+                entry.delete(0, tk.END)
+
+        tk.Button(win, text="解锁", command=verify, width=10).pack(pady=10)
+        entry.bind("<Return>", lambda e: verify())
+        win.protocol("WM_DELETE_WINDOW", lambda: (win.destroy(), self.root.quit()))
+        self.root.wait_window(win)
+        return result["ok"]
+
+    # ---- 备份恢复 ----
+    def backup_data(self):
+        path = filedialog.asksaveasfilename(
+            title="备份数据",
+            defaultextension=".zip",
+            initialfile="novel_reader_backup.zip",
+            filetypes=[("ZIP", "*.zip")]
+        )
+        if path:
+            try:
+                self.dm.backup(path)
+                messagebox.showinfo("备份", f"数据已备份到:\n{path}")
+            except Exception as e:
+                messagebox.showerror("备份失败", str(e))
+
+    def restore_data(self):
+        path = filedialog.askopenfilename(
+            title="恢复数据",
+            filetypes=[("ZIP", "*.zip"), ("所有文件", "*.*")]
+        )
+        if path:
+            if messagebox.askyesno("确认", "恢复数据将覆盖当前数据，确定继续？"):
+                if self.dm.restore(path):
+                    messagebox.showinfo("恢复", "数据已恢复，正在刷新...")
+                    self.refresh_bookshelf()
+                else:
+                    messagebox.showerror("恢复失败", "备份文件无效或损坏")
+
+    # ---- 阅读统计 ----
+    def show_stats(self):
+        total = self.dm.get_reading_time()
+        books = self.dm.get_books(include_hidden=True)
+        daily = self.dm._data.get("stats", {}).get("daily", {})
+        win = tk.Toplevel(self.root)
+        win.title("阅读统计")
+        win.geometry("400x500")
+        text = tk.Text(win, font=("Arial", 11), wrap=tk.WORD)
+        scroll = ttk.Scrollbar(win, orient=tk.VERTICAL, command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        text.pack(fill=tk.BOTH, expand=True)
+        text.insert(tk.END, f"总阅读时长: {total // 3600}小时 {(total % 3600) // 60}分钟\n")
+        text.insert(tk.END, f"书架书籍: {len(books)} 本\n")
+        text.insert(tk.END, f"已设置密码锁: {'是' if self.dm.has_password() else '否'}\n")
+        text.insert(tk.END, "\n--- 各书阅读时长 ---\n")
+        for book in books:
+            bid = self._book_id(book)
+            t = self.dm.get_reading_time(bid)
+            if t > 0:
+                text.insert(tk.END, f"  《{book['title']}》: {t // 60}分钟\n")
+        if daily:
+            text.insert(tk.END, "\n--- 每日阅读 ---\n")
+            for date, seconds in sorted(daily.items(), reverse=True)[:30]:
+                text.insert(tk.END, f"  {date}: {seconds // 60}分钟\n")
+        text.config(state=tk.DISABLED)
+        tk.Button(win, text="关闭", command=win.destroy).pack(pady=5)
 
     # ---- 关于 ----
     def _show_about(self):

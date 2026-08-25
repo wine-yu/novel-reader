@@ -1,0 +1,30 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ['3.9', '3.10', '3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - name: 设置 Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: 安装依赖
+        run: pip install PyPDF2
+      - name: 语法检查
+        run: |
+          python -m py_compile core/__init__.py core/utils.py core/txt_parser.py
+          python -m py_compile core/epub_parser.py core/mobi_parser.py core/pdf_parser.py
+          python -m py_compile core/converter.py core/data_manager.py
+          python -m py_compile desktop/main.py
+      - name: 运行测试
+        run: python tests/test_core.py

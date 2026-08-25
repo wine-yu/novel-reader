@@ -1,0 +1,137 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '版本标签 (如 v1.3.0)'
+        required: true
+
+jobs:
+  test:
+    name: 运行测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: 安装依赖
+        run: pip install PyPDF2
+      - name: 运行测试
+        run: python tests/test_core.py
+
+  windows:
+    name: 构建 Windows EXE/MSI
+    runs-on: windows-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: 安装依赖
+        run: |
+          pip install pyinstaller PyPDF2
+      - name: PyInstaller 打包 EXE
+        run: |
+          pyinstaller --onefile --windowed --name NovelReader --add-data "data;data" --add-data "config.ini;." desktop/main.py
+      - name: 安装 NSIS
+        run: |
+          choco install nsis -y --no-progress
+      - name: 构建 MSI
+        run: |
+          & "C:\Program Files (x86)\NSIS\makensis.exe" scripts/installer.nsi
+        shell: pwsh
+        continue-on-error: true
+      - name: 重命名产物
+        run: |
+          if (Test-Path "dist/NovelReader.exe") { Rename-Item "dist/NovelReader.exe" "NovelReader-${{ github.ref_name }}.exe" }
+          if (Test-Path "dist/NovelReader-Setup.msi") { Rename-Item "dist/NovelReader-Setup.msi" "NovelReader-${{ github.ref_name }}.msi" }
+          if (Test-Path "dist/NovelReader-*-Setup.msi") { Get-ChildItem "dist/NovelReader-*-Setup.msi" | ForEach-Object { Rename-Item $_.FullName "NovelReader-${{ github.ref_name }}.msi" } }
+        shell: pwsh
+      - name: 上传 EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: dist/NovelReader-*.exe
+      - name: 上传 MSI
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-msi
+          path: dist/NovelReader-*.msi
+
+  android:
+    name: 构建 Android APK
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: 安装 Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libssl-dev libffi-dev python3-dev autoconf automake libtool pkg-config
+          pip install --upgrade pip
+          pip install buildozer cython==0.29.36
+      - name: 配置 Buildozer
+        run: |
+          export ANDROIDSDK=$HOME/.buildozer/android/platform/android-sdk
+          export ANDROIDNDK=$HOME/.buildozer/android/platform/android-ndk-r25b
+      - name: 构建 APK
+        run: |
+          buildozer android debug 2>&1 | tail -50
+        timeout-minutes: 60
+        continue-on-error: true
+      - name: 查找 APK
+        run: |
+          find . -name "*.apk" -type f 2>/dev/null || echo "No APK found"
+          ls -la bin/ 2>/dev/null || echo "No bin directory"
+      - name: 重命名 APK
+        run: |
+          if ls bin/*.apk 1>/dev/null 2>&1; then
+            cp bin/*.apk NovelReader-${{ github.ref_name }}.apk
+          fi
+      - name: 上传 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: NovelReader-*.apk
+
+  release:
+    name: 创建 GitHub Release
+    runs-on: ubuntu-latest
+    needs: [windows, android]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: 下载所有产物
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: 列出产物
+        run: |
+          find artifacts -type f -ls
+      - name: 创建 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          body_path: releases.md
+          files: |
+            artifacts/**/*.exe
+            artifacts/**/*.msi
+            artifacts/**/*.apk
+          draft: false
+          prerelease: false
