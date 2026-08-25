@@ -16,7 +16,7 @@ from core import load_book, utils
 from core.data_manager import DataManager
 
 APP_NAME = "小说阅读器"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 # 主题配色
 THEMES = {
@@ -40,6 +40,10 @@ class NovelReaderApp:
         self.current_offset = 0
         self.page_size = 1500  # 字符数
         self.view_mode = "bookshelf"  # bookshelf | reader
+        self._tts_active = False
+        self._tts_job = None
+        self._auto_flip_active = False
+        self._auto_flip_job = None
 
         self._build_menu()
         self._build_ui()
@@ -77,9 +81,16 @@ class NovelReaderApp:
         tool_menu.add_command(label="添加笔记", command=self.add_note)
         tool_menu.add_command(label="笔记列表", command=self.show_notes)
         tool_menu.add_separator()
+        tool_menu.add_command(label="TTS 朗读", command=self.toggle_tts, accelerator="Ctrl+R")
+        tool_menu.add_command(label="自动翻页", command=self.toggle_auto_flip, accelerator="Ctrl+A")
+        tool_menu.add_separator()
         tool_menu.add_command(label="全文搜索", command=self.show_search, accelerator="Ctrl+F")
         tool_menu.add_command(label="目录", command=self.show_toc, accelerator="Ctrl+T")
         menubar.add_cascade(label="工具", menu=tool_menu)
+        # 转换
+        conv_menu = tk.Menu(menubar, tearoff=0)
+        conv_menu.add_command(label="TXT → EPUB", command=self.convert_txt_to_epub)
+        menubar.add_cascade(label="转换", menu=conv_menu)
         # 帮助
         help_menu = tk.Menu(menubar, tearoff=0)
         help_menu.add_command(label="关于", command=self._show_about)
@@ -89,6 +100,8 @@ class NovelReaderApp:
         # 快捷键
         self.root.bind("<Control-b>", lambda e: self.add_bookmark())
         self.root.bind("<Control-l>", lambda e: self.show_bookmarks())
+        self.root.bind("<Control-r>", lambda e: self.toggle_tts())
+        self.root.bind("<Control-a>", lambda e: self.toggle_auto_flip())
         self.root.bind("<Control-o>", lambda e: self.import_book())
         self.root.bind("<Control-f>", lambda e: self.show_search())
         self.root.bind("<Control-t>", lambda e: self.show_toc())
@@ -247,6 +260,7 @@ class NovelReaderApp:
                 tk.Button(btn_frame, text="删除", command=lambda b=book: self._delete_book(b),
                           width=6).pack(side=tk.RIGHT, padx=4)
                 card.bind("<Double-Button-1>", lambda e, b=book: self.open_book(b))
+                card.bind("<Button-3>", lambda e, b=book: self._show_book_context_menu(e, b))
         else:
             for book in books:
                 row = tk.Frame(self.bs_inner, bg=theme["panel"], bd=0)
@@ -267,6 +281,32 @@ class NovelReaderApp:
             bid = self._book_id(book)
             self.dm.remove_book(bid)
             self.refresh_bookshelf()
+
+    def _show_book_context_menu(self, event, book):
+        """书架项右键菜单。"""
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(label="阅读", command=lambda: self.open_book(book))
+        menu.add_separator()
+        menu.add_command(label="重命名", command=lambda: self.rename_book(book))
+        menu.add_command(label="移动到文件夹", command=lambda: self.move_book_to_folder(book))
+        menu.add_command(label="评分", command=lambda: self._rate_book(book))
+        menu.add_command(label="隐藏" if not book.get("hidden") else "显示",
+                         command=lambda: self._toggle_hide(book))
+        menu.add_separator()
+        menu.add_command(label="删除", command=lambda: self._delete_book(book))
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def _rate_book(self, book):
+        rating = simpledialog.askinteger("评分", "评分 (0-5):", initialvalue=book.get("rating", 0), minvalue=0, maxvalue=5)
+        if rating is not None:
+            bid = self._book_id(book)
+            self.dm.set_rating(bid, rating)
+            self.refresh_bookshelf()
+
+    def _toggle_hide(self, book):
+        bid = self._book_id(book)
+        self.dm.set_hidden(bid, not book.get("hidden", False))
+        self.refresh_bookshelf()
 
     def _book_id(self, book):
         return hashlib.md5(book["path"].encode("utf-8")).hexdigest()
@@ -368,6 +408,11 @@ class NovelReaderApp:
 
     def _back_to_bookshelf(self):
         if self.view_mode == "reader":
+            self._stop_tts()
+            self._auto_flip_active = False
+            if self._auto_flip_job:
+                self.root.after_cancel(self._auto_flip_job)
+                self._auto_flip_job = None
             self._show_bookshelf()
             self.refresh_bookshelf()
 
@@ -549,6 +594,125 @@ class NovelReaderApp:
             else:
                 break
         return current
+
+    # ---- TTS 朗读（Windows PowerShell） ----
+    def toggle_tts(self):
+        if not self.current_book:
+            messagebox.showinfo("TTS", "请先打开一本书")
+            return
+        if self._tts_active:
+            self._stop_tts()
+        else:
+            self._start_tts()
+
+    def _start_tts(self):
+        self._tts_active = True
+        messagebox.showinfo("TTS", "TTS 朗读已启动（仅 Windows）\n按 Ctrl+R 停止")
+        self._tts_speak_page()
+
+    def _tts_speak_page(self):
+        if not self._tts_active or not self.current_book:
+            return
+        content = self.current_book["content"]
+        page_text = content[self.current_offset:self.current_offset + self.page_size]
+        # 使用 Windows PowerShell 语音合成（仅在 Windows 上有效）
+        if sys.platform == "win32":
+            try:
+                import subprocess
+                ps_text = page_text.replace("'", "''").replace("\n", " ")
+                cmd = f"powershell -Command \"Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Rate = {self.dm.get_setting('tts_rate', 0)}; $s.Speak('{ps_text[:500]}')\""
+                subprocess.Popen(cmd, shell=True)
+            except Exception:
+                pass
+        # 朗读完后自动翻页
+        self._tts_job = self.root.after(8000, self._tts_next_page)
+
+    def _tts_next_page(self):
+        if not self._tts_active:
+            return
+        self._next_page()
+        self._tts_speak_page()
+
+    def _stop_tts(self):
+        self._tts_active = False
+        if self._tts_job:
+            self.root.after_cancel(self._tts_job)
+            self._tts_job = None
+        if sys.platform == "win32":
+            try:
+                import subprocess
+                subprocess.Popen("powershell -Command \"Get-Process -Name powershell -ErrorAction SilentlyContinue | Stop-Process\"", shell=True)
+            except Exception:
+                pass
+
+    # ---- 自动翻页 ----
+    def toggle_auto_flip(self):
+        if not self.current_book:
+            messagebox.showinfo("自动翻页", "请先打开一本书")
+            return
+        if self._auto_flip_active:
+            self._auto_flip_active = False
+            if self._auto_flip_job:
+                self.root.after_cancel(self._auto_flip_job)
+                self._auto_flip_job = None
+            messagebox.showinfo("自动翻页", "自动翻页已停止")
+        else:
+            interval = self.dm.get_setting("auto_flip_interval", 5000)
+            if interval <= 0:
+                interval = simpledialog.askinteger("自动翻页", "翻页间隔（毫秒）:", initialvalue=5000, minvalue=1000, maxvalue=60000)
+                if not interval:
+                    return
+                self.dm.set_setting("auto_flip_interval", interval)
+            self._auto_flip_active = True
+            messagebox.showinfo("自动翻页", f"自动翻页已启动（间隔 {interval}ms）\n按 Ctrl+A 停止")
+            self._auto_flip_tick()
+
+    def _auto_flip_tick(self):
+        if not self._auto_flip_active:
+            return
+        self._next_page()
+        interval = self.dm.get_setting("auto_flip_interval", 5000)
+        self._auto_flip_job = self.root.after(interval, self._auto_flip_tick)
+
+    # ---- 格式转换 ----
+    def convert_txt_to_epub(self):
+        path = filedialog.askopenfilename(
+            title="选择 TXT 文件",
+            filetypes=[("文本文件", "*.txt"), ("所有文件", "*.*")]
+        )
+        if not path:
+            return
+        output = filedialog.asksaveasfilename(
+            title="保存 EPUB",
+            defaultextension=".epub",
+            filetypes=[("EPUB", "*.epub")]
+        )
+        if not output:
+            return
+        try:
+            from core import converter
+            result = converter.convert(path, output)
+            messagebox.showinfo("转换完成", f"EPUB 已生成:\n{result}")
+        except Exception as e:
+            messagebox.showerror("转换失败", str(e))
+
+    # ---- 重命名 / 文件夹 ----
+    def rename_book(self, book):
+        new_title = simpledialog.askstring("重命名", "新书名:", initialvalue=book["title"])
+        if new_title:
+            bid = self._book_id(book)
+            self.dm.rename_book(bid, new_title)
+            self.refresh_bookshelf()
+
+    def move_book_to_folder(self, book):
+        folders = self.dm.get_setting("folders", ["默认"])
+        if isinstance(folders, str):
+            folders = ["默认"]
+        folder = simpledialog.askstring("移动到文件夹", "文件夹名称:", initialvalue=book.get("folder", "默认"))
+        if folder:
+            bid = self._book_id(book)
+            self.dm.set_folder(bid, folder)
+            self.refresh_bookshelf()
 
     # ---- 关于 ----
     def _show_about(self):

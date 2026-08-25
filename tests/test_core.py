@@ -463,6 +463,92 @@ class TestBookmarksNotes(unittest.TestCase):
         self.assertEqual(len(self.dm.get_notes("book2")), 1)
 
 
+class TestConverterVolumes(unittest.TestCase):
+    """转换器分卷目录测试（v1.2）。"""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_convert_with_volumes(self):
+        """含分卷的 TXT 转换为 EPUB，NCX 应为层级结构。"""
+        txt_path = os.path.join(self.tmpdir, "vol.txt")
+        with open(txt_path, "w", encoding="utf-8") as f:
+            f.write("第一卷 少年篇\n第一章 开始\n内容1\n第二章 继续\n内容2\n第二卷 成长篇\n第一章 进阶\n内容3\n第二章 巅峰\n内容4")
+        output_path = os.path.join(self.tmpdir, "vol.epub")
+        converter.convert(txt_path, output_path, title="分卷测试")
+        self.assertTrue(os.path.exists(output_path))
+        with zipfile.ZipFile(output_path, "r") as zf:
+            ncx = zf.read("OEBPS/toc.ncx").decode("utf-8")
+            # 应包含分卷标题
+            self.assertIn("第一卷", ncx)
+            self.assertIn("第二卷", ncx)
+            # depth 应为 2
+            self.assertIn('dtb:depth" content="2"', ncx)
+
+    def test_convert_without_volumes(self):
+        """无分卷的 TXT 转换，NCX depth 应为 1。"""
+        txt_path = os.path.join(self.tmpdir, "flat.txt")
+        with open(txt_path, "w", encoding="utf-8") as f:
+            f.write("第一章 开始\n内容1\n第二章 结束\n内容2")
+        output_path = os.path.join(self.tmpdir, "flat.epub")
+        converter.convert(txt_path, output_path, title="无分卷")
+        with zipfile.ZipFile(output_path, "r") as zf:
+            ncx = zf.read("OEBPS/toc.ncx").decode("utf-8")
+            self.assertIn('dtb:depth" content="1"', ncx)
+
+    def test_converted_volume_epub_roundtrip(self):
+        """分卷 EPUB 往返解析。"""
+        txt_path = os.path.join(self.tmpdir, "rt.txt")
+        with open(txt_path, "w", encoding="utf-8") as f:
+            f.write("第一卷 测试卷\n第一章 往返\n这是测试内容段落。")
+        output_path = os.path.join(self.tmpdir, "rt.epub")
+        converter.convert(txt_path, output_path, title="往返")
+        result = load_book(output_path)
+        self.assertIn("测试内容段落", result["content"])
+
+
+class TestDataManagerFolders(unittest.TestCase):
+    """数据管理：文件夹、评分、隐藏测试（v1.2）。"""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.dm = DataManager(data_dir=self.tmpdir)
+        self.dm.add_book("book1", "/path/b1.txt", "书1")
+        self.dm.add_book("book2", "/path/b2.txt", "书2")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_set_folder(self):
+        self.dm.set_folder("book1", "科幻")
+        books = self.dm.get_books()
+        b1 = [b for b in books if b["title"] == "书1"][0]
+        self.assertEqual(b1["folder"], "科幻")
+
+    def test_rating_bounds(self):
+        self.dm.set_rating("book1", 5)
+        self.dm.set_rating("book2", 10)  # 应被截断为 5
+        self.dm.set_rating("book1", -1)  # 应被截断为 0
+        books = {b["title"]: b for b in self.dm.get_books(include_hidden=True)}
+        self.assertEqual(books["书2"]["rating"], 5)
+        self.assertEqual(books["书1"]["rating"], 0)
+
+    def test_hide_and_show(self):
+        self.dm.set_hidden("book1", True)
+        self.assertEqual(len(self.dm.get_books()), 1)
+        self.assertEqual(len(self.dm.get_books(include_hidden=True)), 2)
+        self.dm.set_hidden("book1", False)
+        self.assertEqual(len(self.dm.get_books()), 2)
+
+    def test_rename(self):
+        self.dm.rename_book("book1", "新书名")
+        books = self.dm.get_books()
+        self.assertIn("新书名", [b["title"] for b in books])
+
+
 class TestZipMarkdownHtml(unittest.TestCase):
     """ZIP/Markdown/HTML 格式测试。"""
 
