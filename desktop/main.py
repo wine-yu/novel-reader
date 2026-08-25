@@ -16,7 +16,7 @@ from core import load_book, utils
 from core.data_manager import DataManager
 
 APP_NAME = "小说阅读器"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 # 主题配色
 THEMES = {
@@ -71,6 +71,12 @@ class NovelReaderApp:
         menubar.add_cascade(label="视图", menu=view_menu)
         # 工具
         tool_menu = tk.Menu(menubar, tearoff=0)
+        tool_menu.add_command(label="添加书签", command=self.add_bookmark, accelerator="Ctrl+B")
+        tool_menu.add_command(label="书签列表", command=self.show_bookmarks, accelerator="Ctrl+L")
+        tool_menu.add_separator()
+        tool_menu.add_command(label="添加笔记", command=self.add_note)
+        tool_menu.add_command(label="笔记列表", command=self.show_notes)
+        tool_menu.add_separator()
         tool_menu.add_command(label="全文搜索", command=self.show_search, accelerator="Ctrl+F")
         tool_menu.add_command(label="目录", command=self.show_toc, accelerator="Ctrl+T")
         menubar.add_cascade(label="工具", menu=tool_menu)
@@ -81,6 +87,8 @@ class NovelReaderApp:
         self.root.config(menu=menubar)
 
         # 快捷键
+        self.root.bind("<Control-b>", lambda e: self.add_bookmark())
+        self.root.bind("<Control-l>", lambda e: self.show_bookmarks())
         self.root.bind("<Control-o>", lambda e: self.import_book())
         self.root.bind("<Control-f>", lambda e: self.show_search())
         self.root.bind("<Control-t>", lambda e: self.show_toc())
@@ -439,6 +447,108 @@ class NovelReaderApp:
         self.current_book["toc"] = utils.detect_toc(self.current_book["content"])
         self.current_offset = 0
         self._render_page()
+
+    # ---- 书签 ----
+    def add_bookmark(self):
+        if not self.current_book:
+            messagebox.showinfo("书签", "请先打开一本书")
+            return
+        note = simpledialog.askstring("添加书签", "书签备注（可选）:")
+        self.dm.add_bookmark(self.current_book_id, self.current_offset,
+                              chapter=self._current_chapter(), note=note or "")
+        messagebox.showinfo("书签", "书签已添加")
+
+    def show_bookmarks(self):
+        if not self.current_book:
+            messagebox.showinfo("书签", "请先打开一本书")
+            return
+        bookmarks = self.dm.get_bookmarks(self.current_book_id)
+        if not bookmarks:
+            messagebox.showinfo("书签", "暂无书签")
+            return
+        win = tk.Toplevel(self.root)
+        win.title(f"书签 ({len(bookmarks)})")
+        win.geometry("500x400")
+        listbox = tk.Listbox(win, font=("Arial", 11))
+        scroll = ttk.Scrollbar(win, orient=tk.VERTICAL, command=listbox.yview)
+        listbox.configure(yscrollcommand=scroll.set)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        listbox.pack(fill=tk.BOTH, expand=True)
+        for i, bm in enumerate(bookmarks):
+            note_str = f" - {bm['note']}" if bm.get("note") else ""
+            listbox.insert(tk.END, f"[{i+1}] 偏移 {bm['offset']}{note_str}")
+
+        def on_jump(event=None):
+            sel = listbox.curselection()
+            if sel:
+                self.current_offset = bookmarks[sel[0]]["offset"]
+                self._render_page()
+                win.destroy()
+
+        def on_delete():
+            sel = listbox.curselection()
+            if sel:
+                self.dm.remove_bookmark(self.current_book_id, sel[0])
+                win.destroy()
+                self.show_bookmarks()
+
+        listbox.bind("<Double-Button-1>", on_jump)
+        btn_frame = tk.Frame(win)
+        btn_frame.pack(fill=tk.X, pady=5)
+        tk.Button(btn_frame, text="跳转", command=on_jump).pack(side=tk.LEFT, padx=5)
+        tk.Button(btn_frame, text="删除", command=on_delete).pack(side=tk.LEFT, padx=5)
+        tk.Button(btn_frame, text="关闭", command=win.destroy).pack(side=tk.RIGHT, padx=5)
+
+    # ---- 笔记 ----
+    def add_note(self):
+        if not self.current_book:
+            messagebox.showinfo("笔记", "请先打开一本书")
+            return
+        # 获取选中文本
+        try:
+            selected = self.reader_text.get(tk.SEL_FIRST, tk.SEL_LAST)
+        except tk.TclError:
+            selected = ""
+        note_text = simpledialog.askstring("添加笔记", "笔记内容:", initialvalue=selected)
+        if note_text:
+            self.dm.add_note(self.current_book_id, note_text,
+                              offset=self.current_offset, chapter=self._current_chapter())
+            messagebox.showinfo("笔记", "笔记已保存")
+
+    def show_notes(self):
+        if not self.current_book:
+            messagebox.showinfo("笔记", "请先打开一本书")
+            return
+        notes = self.dm.get_notes(self.current_book_id)
+        if not notes:
+            messagebox.showinfo("笔记", "暂无笔记")
+            return
+        win = tk.Toplevel(self.root)
+        win.title(f"笔记 ({len(notes)})")
+        win.geometry("550x450")
+        text = tk.Text(win, font=("Arial", 11), wrap=tk.WORD)
+        scroll = ttk.Scrollbar(win, orient=tk.VERTICAL, command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        text.pack(fill=tk.BOTH, expand=True)
+        for i, note in enumerate(notes):
+            text.insert(tk.END, f"--- 笔记 {i+1} (偏移 {note['offset']}) ---\n")
+            text.insert(tk.END, f"{note['text']}\n\n")
+        text.config(state=tk.DISABLED)
+        tk.Button(win, text="关闭", command=win.destroy).pack(pady=5)
+
+    def _current_chapter(self):
+        """获取当前位置所属章节标题。"""
+        if not self.current_book or not self.current_book.get("toc"):
+            return ""
+        toc = self.current_book["toc"]
+        current = ""
+        for entry in toc:
+            if entry["offset"] <= self.current_offset:
+                current = entry["title"]
+            else:
+                break
+        return current
 
     # ---- 关于 ----
     def _show_about(self):

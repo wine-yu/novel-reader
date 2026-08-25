@@ -1,0 +1,17 @@
+#:kivy 2.0.0
+
+<BookshelfScreen>:
+    canvas.before:
+        Color:
+            rgba: app.theme_bg if hasattr(app, 'theme_bg') else (1,1,1,1)
+        Rectangle:
+            pos: self.pos
+            size: self.size
+
+<ReaderScreen>:
+    canvas.before:
+        Color:
+            rgba: app.theme_bg if hasattr(app, 'theme_bg') else (1,1,1,1)
+        Rectangle:
+            pos: self.pos
+            size: self.size

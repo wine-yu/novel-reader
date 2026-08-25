@@ -395,6 +395,74 @@ class TestSearch(unittest.TestCase):
         self.assertEqual(DataManager.search_text("", "query"), [])
 
 
+class TestBookmarksNotes(unittest.TestCase):
+    """书签和笔记测试（v1.1）。"""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.dm = DataManager(data_dir=self.tmpdir)
+        self.dm.add_book("book1", "/path/book.txt", "测试书")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_add_multiple_bookmarks(self):
+        self.dm.add_bookmark("book1", 100, chapter="第一章", note="标记1")
+        self.dm.add_bookmark("book1", 500, chapter="第二章", note="标记2")
+        self.dm.add_bookmark("book1", 1000, chapter="第三章", note="标记3")
+        bms = self.dm.get_bookmarks("book1")
+        self.assertEqual(len(bms), 3)
+        self.assertEqual(bms[0]["offset"], 100)
+        self.assertEqual(bms[2]["chapter"], "第三章")
+
+    def test_remove_bookmark_by_index(self):
+        self.dm.add_bookmark("book1", 100, note="第一个")
+        self.dm.add_bookmark("book1", 200, note="第二个")
+        self.dm.remove_bookmark("book1", 0)
+        bms = self.dm.get_bookmarks("book1")
+        self.assertEqual(len(bms), 1)
+        self.assertEqual(bms[0]["note"], "第二个")
+
+    def test_bookmark_invalid_index(self):
+        self.dm.add_bookmark("book1", 100)
+        self.dm.remove_bookmark("book1", 5)  # 不应崩溃
+        self.dm.remove_bookmark("book1", -1)
+        self.assertEqual(len(self.dm.get_bookmarks("book1")), 1)
+
+    def test_add_note_with_text(self):
+        self.dm.add_note("book1", "这是一段重要的笔记内容", offset=300, chapter="第一章")
+        notes = self.dm.get_notes("book1")
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]["text"], "这是一段重要的笔记内容")
+        self.assertEqual(notes[0]["offset"], 300)
+
+    def test_multiple_notes(self):
+        for i in range(10):
+            self.dm.add_note("book1", f"笔记{i}", offset=i * 100)
+        notes = self.dm.get_notes("book1")
+        self.assertEqual(len(notes), 10)
+        self.assertEqual(notes[5]["text"], "笔记5")
+
+    def test_notes_persistence(self):
+        self.dm.add_note("book1", "持久化笔记", offset=100)
+        self.dm.add_bookmark("book1", 200, note="持久化书签")
+        self.dm.save()
+        dm2 = DataManager(data_dir=self.tmpdir)
+        self.assertEqual(len(dm2.get_notes("book1")), 1)
+        self.assertEqual(len(dm2.get_bookmarks("book1")), 1)
+
+    def test_bookmarks_notes_separate_books(self):
+        self.dm.add_book("book2", "/path/book2.txt", "第二本书")
+        self.dm.add_bookmark("book1", 100)
+        self.dm.add_bookmark("book2", 200)
+        self.dm.add_note("book1", "笔记1")
+        self.dm.add_note("book2", "笔记2")
+        self.assertEqual(len(self.dm.get_bookmarks("book1")), 1)
+        self.assertEqual(len(self.dm.get_bookmarks("book2")), 1)
+        self.assertEqual(len(self.dm.get_notes("book1")), 1)
+        self.assertEqual(len(self.dm.get_notes("book2")), 1)
+
+
 class TestZipMarkdownHtml(unittest.TestCase):
     """ZIP/Markdown/HTML 格式测试。"""
 
