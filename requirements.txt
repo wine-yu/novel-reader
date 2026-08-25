@@ -1,0 +1,6 @@
+# 核心依赖（纯标准库，无需安装）
+# 可选依赖：
+# PyPDF2>=3.0      # PDF 支持
+# OpenCC-python     # 更完善的简繁转换
+# kivy>=2.0         # 移动端
+# pyinstaller       # 打包 Windows exe
